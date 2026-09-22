@@ -70,8 +70,8 @@ class VerseDBTalker(ComicTalker):
         f"<p>NOTE: A free <a href='{website}'>{name}</a> account and a personal API token "
         f"(scope <code>read:public</code>) are required. Generate one on your "
         f"<a href='{token_url}'>VerseDB apps page</a> and paste it "
-        f"into the API Key field below. The free tier allows 300 requests/hour; a Pro subscription raises this "
-        f"to 1000/hour.</p>"
+        f"into the API Key field below. The free tier allows 300 requests/hour and 4,000/day; a Pro "
+        f"subscription raises this to 1,000/hour and 20,000/day.</p>"
     )
 
     def __init__(self, version: str, cache_folder: pathlib.Path) -> None:
@@ -99,7 +99,7 @@ class VerseDBTalker(ComicTalker):
             action=argparse.BooleanOptionalAction,
             display_name="Fetch variant covers",
             help="Fetch alternate variant covers to aid cover matching "
-            "(requires a Pro subscription; one extra request per issue that has variants)",
+            "(one extra request per issue that has variants)",
         )
         parser.add_setting(
             f"--{self.id}-key",
@@ -242,6 +242,7 @@ class VerseDBTalker(ComicTalker):
             "limit": ISSUE_PAGE_LIMIT,
             "page": 1,
             "sort": "issue_number",
+            "direction": "asc",
         }
         response = self._get_content(self._url("issues"), params, on_rate_limit=on_rate_limit)
         results: list[dict[str, Any]] = list(response.get("data", []))
@@ -308,7 +309,7 @@ class VerseDBTalker(ComicTalker):
             aliases=set(record.get("aliases") or []),
             count_of_issues=utils.xlate_int(record.get("cached_issues_count")),
             count_of_volumes=None,
-            description="",
+            description=record.get("publisher_description") or "",
             image_url=self._cover_url(record),
             publisher=self._publisher_name(record),
             start_year=utils.xlate_int(record.get("start_year")),
@@ -344,8 +345,8 @@ class VerseDBTalker(ComicTalker):
         return self._map_issue_detail(record)
 
     def _fetch_variants(self, issue_id: Any, *, on_rate_limit: RLCallBack | None = None) -> list[dict[str, Any]]:
-        # Variant covers sit behind a Pro-gated endpoint (HTTP 402 on the free tier); treat any
-        # failure as "no variants" so this optional enrichment never breaks a tagging run.
+        # Treat any failure as "no variants": this is optional enrichment and must never
+        # break a tagging run.
         try:
             response = self._get_content(self._url(f"issues/{issue_id}/variants"), on_rate_limit=on_rate_limit)
         except TalkerNetworkError as e:
@@ -408,6 +409,10 @@ class VerseDBTalker(ComicTalker):
         imprint = issue.get("imprint") or {}
         if imprint.get("name"):
             md.imprint = imprint["name"]
+        # the issue's "title" block is its franchise (Batman), not the issue's own name
+        franchise = issue.get("title") or {}
+        if franchise.get("name"):
+            md.series_groups = [franchise["name"]]
 
         md.volume = utils.xlate_int(series.get("volume_number"))
         if self.use_series_start_as_volume:

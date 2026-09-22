@@ -20,7 +20,7 @@ A few things make it a good source to tag from:
 - **Key issues marked.** First appearances, origins, deaths and major events are tagged on the issues that carry them.
 - **API-first.** This plugin talks to VerseDB's documented public REST API, the same one that powers the website and mobile apps.
 
-A free account is enough to tag with. Pro raises the hourly request budget and unlocks extras such as variant covers (see [Settings](#settings) and [Rate limits and caching](#rate-limits-and-caching)).
+A free account is enough to tag with, and the whole catalogue is free to read. Pro raises the request budget, which is what matters for bulk runs (see [Rate limits and caching](#rate-limits-and-caching)).
 
 ## Requirements
 
@@ -74,7 +74,7 @@ Open **Settings → Comic Sources** and select VerseDB, or pass the flags on the
 | API Key | `--versedb-key` | Your personal API token. Required. |
 | API URL | `--versedb-url` | Defaults to `https://versedb.com/api/v1/`. Only change this for a self-hosted or staging instance. |
 | Use series start as volume | `--versedb-use-series-start-as-volume` | Writes the series start year into the volume field instead of the volume number. |
-| Fetch variant covers | `--versedb-fetch-variant-covers` | Fetches alternate variant covers to help cover matching. Requires a Pro subscription; adds one request per issue that has variants. Off by default. |
+| Fetch variant covers | `--versedb-fetch-variant-covers` | Fetches alternate variant covers to help cover matching. Adds one request per issue that has variants, so it's off by default. |
 
 Use **Test Source** to check the token before you start tagging.
 
@@ -101,13 +101,18 @@ A single issue lookup returns almost everything ComicTagger keeps, so tagging an
 | maturity rating | issue `content_rating_label` |
 | critical rating | issue average rating |
 | manga flag | series medium (manga reads right-to-left; manhwa and manhua are flagged as manga) |
+| series group | the franchise the series belongs to, e.g. Batman |
 | cover | `images.cover_lg` |
-| alternate covers | issue variant covers, with the "Fetch variant covers" option above (Pro-gated) |
+| alternate covers | issue variant covers, with the "Fetch variant covers" option above |
 | web link | `https://versedb.com/issue/{id}/{slug}` |
+
+When ComicTagger asks for a series rather than an issue, the series description comes from the series' `publisher_description` — again the publisher's own copy, and blank where there isn't any.
 
 ## Rate limits and caching
 
-The API allows 300 requests an hour on the free tier and 1000 on Pro, counted against your account. The talker leaves a short gap between requests and stores results in ComicTagger's cache, so repeat lookups don't go back to the server. If it does hit a 429 it waits out the `Retry-After` window and retries. A large tagging run can still use up the free-tier budget, so Pro is the better fit for bulk work.
+The API allows 300 requests an hour and 4,000 a day on the free tier, and 1,000 an hour and 20,000 a day on Pro, counted against your account. The talker leaves a short gap between requests and stores results in ComicTagger's cache, so repeat lookups don't go back to the server. If it does hit a 429 it waits out the `Retry-After` window and retries.
+
+A large tagging run can still use up the free-tier budget, so Pro is the better fit for bulk work. If a run starts failing with rate-limit errors and waiting a few minutes doesn't help, it's likely the daily cap rather than the hourly one, and the budget won't come back until the next day.
 
 ## Cross-referencing
 
@@ -115,7 +120,7 @@ VerseDB's own IDs are used as the source identifiers. The public API doesn't exp
 
 ## Content preferences
 
-Search and issue results are filtered server-side by the content preferences on **your VerseDB account** (NSFW visibility, and any hidden mediums, languages or genres). If a series or its issues don't show up when you expect them to, check those settings on the website, since the token inherits them.
+The public API returns the whole catalogue: unlike the VerseDB website and mobile app, it does not filter results by the content preferences on your account (NSFW visibility, hidden mediums, languages or genres). Searches here can therefore turn up series you've hidden elsewhere.
 
 ## Development
 
