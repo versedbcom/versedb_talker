@@ -90,7 +90,7 @@ A single issue lookup returns almost everything ComicTagger keeps, so tagging an
 | year / month / day | `cover_date`, falling back to `release_date` |
 | volume | series volume number (or start year, with the option above) |
 | issue count | series `cached_issues_count` |
-| description | issue description |
+| description | issue `solicitation`, the publisher's own copy |
 | genres | series genres |
 | credits | issue creators, with their role |
 | characters / teams / story arcs | the matching issue fields |
@@ -98,7 +98,7 @@ A single issue lookup returns almost everything ComicTagger keeps, so tagging an
 | page count / price | issue `page_count` and `price` |
 | gtin | first of `isbn`, `upc`, `ean` |
 | language / format | series language and format |
-| maturity rating | issue `age_rating` |
+| maturity rating | issue `content_rating_label` |
 | critical rating | issue average rating |
 | manga flag | series medium (manga reads right-to-left; manhwa and manhua are flagged as manga) |
 | cover | `images.cover_lg` |
