@@ -35,7 +35,7 @@ How you install depends on how you run ComicTagger.
 
 The packaged builds don't have a Python environment to install into, so they load plugins from a folder:
 
-1. Download `versedb_talker-1.0.0-py3-none-any.whl` from the [latest release](https://github.com/versedbcom/versedb_talker/releases/latest).
+1. Download `versedb_talker-1.1.0-py3-none-any.whl` from the [latest release](https://github.com/versedbcom/versedb_talker/releases/latest).
 2. Move the `.whl` into ComicTagger's plugin directory (leave it as a file, don't unzip it):
    - Windows: `%APPDATA%\ComicTagger\plugins`
    - macOS: `~/Library/Application Support/ComicTagger/plugins`
@@ -51,7 +51,7 @@ Rather build it yourself? From a checkout:
 ```sh
 pip install build
 python -m build
-# produces dist/versedb_talker-1.0.0-py3-none-any.whl
+# produces dist/versedb_talker-1.1.0-py3-none-any.whl
 ```
 
 ### Pip / from source
@@ -59,7 +59,7 @@ python -m build
 If you run ComicTagger out of a Python environment, install the talker into that same environment. ComicTagger picks it up through the `comictagger.talker` entry point, so there's nothing else to register:
 
 ```sh
-pip install versedb_talker-1.0.0-py3-none-any.whl   # the wheel from the latest release
+pip install versedb_talker-1.1.0-py3-none-any.whl   # the wheel from the latest release
 pip install .                                        # from a checkout
 ```
 
