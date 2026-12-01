@@ -102,11 +102,11 @@ A single issue lookup returns almost everything ComicTagger keeps, so tagging an
 | critical rating | issue average rating |
 | manga flag | series medium (manga reads right-to-left; manhwa and manhua are flagged as manga) |
 | series group | the franchise the series belongs to, e.g. Batman |
-| cover | `images.cover_lg` |
+| cover | `images.cover_lg`, falling back to `cover_url` |
 | alternate covers | issue variant covers, with the "Fetch variant covers" option above |
-| web link | `https://versedb.com/issue/{id}/{slug}` |
+| web link | `https://versedb.com/issue/{id}/{slug}` (series: `https://versedb.com/series/{id}/{slug}`) |
 
-When ComicTagger asks for a series rather than an issue, the series description comes from the series' `publisher_description` — again the publisher's own copy, and blank where there isn't any.
+When ComicTagger asks for a series rather than an issue, it gets the series name, aliases, issue count, start year, format, publisher, cover and web link. The series description comes from the series' `publisher_description` — again the publisher's own copy, and blank where there isn't any.
 
 ## Rate limits and caching
 

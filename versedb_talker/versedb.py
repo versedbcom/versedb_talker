@@ -36,7 +36,7 @@ from comictalker import talker_utils
 from comictalker.comiccacher import ComicCacher
 from comictalker.comiccacher import Issue as CCIssue
 from comictalker.comiccacher import Series as CCSeries
-from comictalker.comictalker import ComicTalker, RLCallBack, TalkerDataError, TalkerNetworkError
+from comictalker.comictalker import ComicTalker, RLCallBack, TalkerDataError, TalkerError, TalkerNetworkError
 
 try:
     import niquests as requests
@@ -171,8 +171,8 @@ class VerseDBTalker(ComicTalker):
 
         params = {"q": search_series_name, "limit": SERIES_PAGE_LIMIT, "page": 1}
         response = self._get_content(self._url("series"), params, on_rate_limit=on_rate_limit)
-        results: list[dict[str, Any]] = list(response.get("data", []))
-        meta = response.get("meta", {})
+        results: list[dict[str, Any]] = list(response.get("data") or [])
+        meta = response.get("meta") or {}
         last_page = int(meta.get("last_page", 1) or 1)
         total = int(meta.get("total", len(results)) or len(results))
 
@@ -183,22 +183,24 @@ class VerseDBTalker(ComicTalker):
         while page < min(last_page, MAX_SEARCH_PAGES):
             if not literal and results:
                 stop = any(
-                    not utils.titles_match(search_series_name, r.get("name", ""), series_match_thresh)
-                    for r in response.get("data", [])
+                    not utils.titles_match(
+                        search_series_name, r.get("name") or r.get("display_name") or "", series_match_thresh
+                    )
+                    for r in response.get("data") or []
                 )
                 if stop:
                     break
             page += 1
             params["page"] = page
             response = self._get_content(self._url("series"), params, on_rate_limit=on_rate_limit)
-            results.extend(response.get("data", []))
+            results.extend(response.get("data") or [])
             if callback is not None:
                 callback(len(results), total)
 
         cvc.add_search_results(
             self.id,
             search_series_name,
-            [CCSeries(id=str(r["id"]), data=json.dumps(r).encode("utf-8")) for r in results],
+            [CCSeries(id=str(r["id"]), data=json.dumps(r).encode("utf-8")) for r in results if r.get("id")],
             False,
         )
         return [self._format_series(r) for r in results]
@@ -234,8 +236,7 @@ class VerseDBTalker(ComicTalker):
                 return [self._map_issue_list(json.loads(x[0].data)) for x in cached_issues]
 
         # include=series is required: the issue list omits the nested series block
-        # unless asked, leaving series name and volume empty. (format/issue_count/
-        # publisher aren't in the list's series column select; the detail endpoint fills those.)
+        # unless asked, leaving series name and volume empty.
         params = {
             "series_id": series_id,
             "include": "series",
@@ -245,19 +246,23 @@ class VerseDBTalker(ComicTalker):
             "direction": "asc",
         }
         response = self._get_content(self._url("issues"), params, on_rate_limit=on_rate_limit)
-        results: list[dict[str, Any]] = list(response.get("data", []))
-        last_page = int(response.get("meta", {}).get("last_page", 1) or 1)
+        results: list[dict[str, Any]] = list(response.get("data") or [])
+        last_page = int((response.get("meta") or {}).get("last_page", 1) or 1)
 
         page = 1
         while page < last_page:
             page += 1
             params["page"] = page
             response = self._get_content(self._url("issues"), params, on_rate_limit=on_rate_limit)
-            results.extend(response.get("data", []))
+            results.extend(response.get("data") or [])
 
         cvc.add_issues_info(
             self.id,
-            [CCIssue(id=str(r["id"]), series_id=str(series_id), data=json.dumps(r).encode("utf-8")) for r in results],
+            [
+                CCIssue(id=str(r["id"]), series_id=str(series_id), data=json.dumps(r).encode("utf-8"))
+                for r in results
+                if r.get("id")
+            ],
             False,
         )
         return [self._map_issue_list(r) for r in results]
@@ -294,7 +299,7 @@ class VerseDBTalker(ComicTalker):
             return cast("dict[str, Any]", json.loads(cached[0].data))
 
         record = self._get_content(self._url(f"series/{series_id}"), on_rate_limit=on_rate_limit).get("data") or {}
-        if record:
+        if record.get("id"):
             cvc.add_series_info(
                 self.id,
                 CCSeries(id=str(record["id"]), data=json.dumps(record).encode("utf-8")),
@@ -305,18 +310,18 @@ class VerseDBTalker(ComicTalker):
     def _format_series(self, record: dict[str, Any]) -> ComicSeries:
         series = ComicSeries(
             id=str(record.get("id") or ""),
-            name=record.get("name") or record.get("display_name") or "",
+            name=utils.xlate(record.get("name")) or utils.xlate(record.get("display_name")) or "",
             aliases=set(record.get("aliases") or []),
             count_of_issues=utils.xlate_int(record.get("cached_issues_count")),
             count_of_volumes=None,
-            description=record.get("publisher_description") or "",
+            description=utils.xlate(record.get("publisher_description")) or "",
             image_url=self._cover_url(record),
             publisher=self._publisher_name(record),
             start_year=utils.xlate_int(record.get("start_year")),
-            format=record.get("format"),
+            format=utils.xlate(record.get("format")),
         )
         slug = record.get("slug")
-        if slug:
+        if slug and record.get("id"):
             try:
                 series.web_links = [parse_url(f"{self._site_url()}/series/{record.get('id')}/{slug}")]
             except LocationParseError:
@@ -331,28 +336,44 @@ class VerseDBTalker(ComicTalker):
         cvc = ComicCacher(self.cache_folder, self.version)
         cached = cvc.get_issue_info(issue_id, self.id)
         if cached is not None and cached[1]:
-            return self._map_issue_detail(json.loads(cached[0].data))
-
-        record = self._get_content(self._url(f"issues/{issue_id}"), on_rate_limit=on_rate_limit).get("data", {})
+            record = json.loads(cached[0].data)
+            # a record cached before variant covers were turned on has no variants key
+            if not self._needs_variants(record):
+                return self._map_issue_detail(record)
+        else:
+            record = self._get_content(self._url(f"issues/{issue_id}"), on_rate_limit=on_rate_limit).get("data") or {}
         if record:
-            if self.fetch_variant_covers and utils.xlate_int(record.get("variant_count")):
-                record["variants"] = self._fetch_variants(record["id"], on_rate_limit=on_rate_limit)
+            if self._needs_variants(record):
+                record["variants"] = self._fetch_variants(record.get("id") or issue_id, on_rate_limit=on_rate_limit)
             cvc.add_issues_info(
                 self.id,
-                [CCIssue(id=str(record["id"]), series_id=str(record.get("series_id", "")), data=json.dumps(record).encode("utf-8"))],
+                [
+                    CCIssue(
+                        id=str(record.get("id") or issue_id),
+                        series_id=str(record.get("series_id") or ""),
+                        data=json.dumps(record).encode("utf-8"),
+                    )
+                ],
                 True,
             )
         return self._map_issue_detail(record)
+
+    def _needs_variants(self, record: dict[str, Any]) -> bool:
+        return (
+            self.fetch_variant_covers
+            and "variants" not in record
+            and bool(utils.xlate_int(record.get("variant_count")))
+        )
 
     def _fetch_variants(self, issue_id: Any, *, on_rate_limit: RLCallBack | None = None) -> list[dict[str, Any]]:
         # Treat any failure as "no variants": this is optional enrichment and must never
         # break a tagging run.
         try:
             response = self._get_content(self._url(f"issues/{issue_id}/variants"), on_rate_limit=on_rate_limit)
-        except TalkerNetworkError as e:
+        except TalkerError as e:
             logger.debug("%s could not fetch variants for issue %s: %s", self.name, issue_id, e)
             return []
-        return list(response.get("data", []))
+        return list(response.get("data") or [])
 
     def _fetch_issue_by_series_and_number(
         self, series_id: str, issue_number: str, *, on_rate_limit: RLCallBack | None = None
@@ -375,10 +396,11 @@ class VerseDBTalker(ComicTalker):
             series=utils.xlate(series.get("name")),
         )
         md.volume = utils.xlate_int(series.get("volume_number"))
+        if self.use_series_start_as_volume:
+            md.volume = utils.xlate_int(series.get("start_year"))
         md.issue_count = utils.xlate_int(series.get("cached_issues_count"))
-        md.format = series.get("format")
-        if series.get("publisher_name"):
-            md.publisher = series.get("publisher_name")
+        md.format = utils.xlate(series.get("format"))
+        md.publisher = utils.xlate(series.get("publisher_name"))
         self._apply_date(md, issue.get("cover_date"), issue.get("release_date"))
         self._apply_cover(md, issue)
         return md
@@ -395,20 +417,18 @@ class VerseDBTalker(ComicTalker):
             title=utils.xlate(issue.get("name")),
             series=utils.xlate(series.get("name")),
             series_aliases=set(series.get("aliases") or []),
-            description=issue.get("solicitation"),
+            description=utils.xlate(issue.get("solicitation")),
             issue_count=utils.xlate_int(series.get("cached_issues_count")),
-            maturity_rating=issue.get("content_rating_label"),
+            maturity_rating=utils.xlate(issue.get("content_rating_label")),
             page_count=utils.xlate_int(issue.get("page_count")),
-            language=series.get("language"),
-            format=series.get("format"),
+            language=utils.xlate(series.get("language")),
+            format=utils.xlate(series.get("format")),
         )
 
         publisher = issue.get("publisher") or {}
-        if publisher.get("name"):
-            md.publisher = publisher["name"]
+        md.publisher = utils.xlate(publisher.get("name"))
         imprint = issue.get("imprint") or {}
-        if imprint.get("name"):
-            md.imprint = imprint["name"]
+        md.imprint = utils.xlate(imprint.get("name"))
         # the issue's "title" block is its franchise (Batman), not the issue's own name
         franchise = issue.get("title") or {}
         if franchise.get("name"):
@@ -418,36 +438,36 @@ class VerseDBTalker(ComicTalker):
         if self.use_series_start_as_volume:
             md.volume = utils.xlate_int(series.get("start_year"))
 
-        md.genres = {g["name"] for g in series.get("genres", []) if g.get("name")}
+        md.genres = {g["name"] for g in series.get("genres") or [] if g.get("name")}
         md.price = utils.xlate_float(issue.get("price"))
-        md.gtin = issue.get("isbn") or issue.get("upc") or issue.get("ean")
+        md.gtin = utils.xlate(issue.get("isbn")) or utils.xlate(issue.get("upc")) or utils.xlate(issue.get("ean"))
         md.critical_rating = utils.xlate_float(issue.get("average_rating"))
         md.manga = self._manga_flag(series.get("medium"))
 
         self._apply_date(md, issue.get("cover_date"), issue.get("release_date"))
         self._apply_cover(md, issue)
 
-        for variant in issue.get("variants", []):
+        for variant in issue.get("variants") or []:
             url = self._cover_url(variant)
             if url:
                 md._alternate_images.append(ImageHash(URL=url, Hash=0, Kind=""))
 
-        for character in issue.get("characters", []):
+        for character in issue.get("characters") or []:
             if character.get("name"):
                 md.characters.add(character["name"])
-        for team in issue.get("teams", []):
+        for team in issue.get("teams") or []:
             if team.get("name"):
                 md.teams.add(team["name"])
-        for arc in issue.get("story_arcs", []):
+        for arc in issue.get("story_arcs") or []:
             if arc.get("name"):
                 md.story_arcs.append(arc["name"])
-        for creator in issue.get("creators", []):
+        for creator in issue.get("creators") or []:
             if creator.get("name"):
                 md.add_credit(creator["name"], creator.get("role") or "", False)
         md.locations = self._split_locations(issue.get("locations"))
 
         slug = issue.get("slug")
-        if slug:
+        if slug and issue.get("id"):
             try:
                 md.web_links = [parse_url(f"{self._site_url()}/issue/{issue['id']}/{slug}")]
             except LocationParseError:
