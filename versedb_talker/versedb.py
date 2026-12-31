@@ -337,7 +337,7 @@ class VerseDBTalker(ComicTalker):
         cached = cvc.get_issue_info(issue_id, self.id)
         if cached is not None and cached[1]:
             record = json.loads(cached[0].data)
-            # a record cached before variant covers were turned on has no variants key
+            # variants are missing if the setting was off, and empty if fetching them failed
             if not self._needs_variants(record):
                 return self._map_issue_detail(record)
         else:
@@ -361,7 +361,7 @@ class VerseDBTalker(ComicTalker):
     def _needs_variants(self, record: dict[str, Any]) -> bool:
         return (
             self.fetch_variant_covers
-            and "variants" not in record
+            and not record.get("variants")
             and bool(utils.xlate_int(record.get("variant_count")))
         )
 
@@ -378,7 +378,7 @@ class VerseDBTalker(ComicTalker):
     def _fetch_issue_by_series_and_number(
         self, series_id: str, issue_number: str, *, on_rate_limit: RLCallBack | None = None
     ) -> GenericMetadata:
-        wanted = IssueString(issue_number or "1").as_string().casefold()
+        wanted = IssueString(issue_number).as_string().casefold()
         for md in self.fetch_issues_in_series(series_id, on_rate_limit=on_rate_limit):
             if IssueString(md.issue).as_string().casefold() == wanted and md.issue_id is not None:
                 return self._fetch_issue_by_id(md.issue_id, on_rate_limit=on_rate_limit)
@@ -400,7 +400,10 @@ class VerseDBTalker(ComicTalker):
             md.volume = utils.xlate_int(series.get("start_year"))
         md.issue_count = utils.xlate_int(series.get("cached_issues_count"))
         md.format = utils.xlate(series.get("format"))
-        md.publisher = utils.xlate(series.get("publisher_name"))
+        # a cached detail record has the publisher on the issue, not in the series block
+        md.publisher = utils.xlate(series.get("publisher_name")) or utils.xlate(
+            (issue.get("publisher") or {}).get("name")
+        )
         self._apply_date(md, issue.get("cover_date"), issue.get("release_date"))
         self._apply_cover(md, issue)
         return md
@@ -564,9 +567,8 @@ class VerseDBTalker(ComicTalker):
                     raise TalkerNetworkError(self.name, 0, "VerseDB returned 404 (not found).")
                 if resp.status_code == 429:
                     wait = min(int(resp.headers.get("Retry-After", 5) or 5), 60)
-                    self._notify_rate_limit(on_rate_limit, wait)
                     logger.warning("%s rate limit hit, waiting %s seconds", self.name, wait)
-                    time.sleep(wait)
+                    self._wait_for_rate_limit(on_rate_limit, wait)
                     continue
                 if resp.status_code >= 500:
                     logger.debug("Try #%d: HTTP %d", tries + 1, resp.status_code)
@@ -577,30 +579,28 @@ class VerseDBTalker(ComicTalker):
             except requests.exceptions.Timeout:
                 logger.debug("Connection to %s timed out.", self.name)
                 raise TalkerNetworkError(self.name, 4)
-            except requests.exceptions.RequestException as e:
-                logger.debug("Request exception: %s", e)
-                raise TalkerNetworkError(self.name, 0, str(e)) from e
+            # requests' JSONDecodeError is also a RequestException, so this has to come first
             except json.JSONDecodeError:
                 logger.debug("JSON decode error", exc_info=True)
                 raise TalkerDataError(self.name, 2, "VerseDB did not provide json")
+            except requests.exceptions.RequestException as e:
+                logger.debug("Request exception: %s", e)
+                raise TalkerNetworkError(self.name, 0, str(e)) from e
 
         raise TalkerNetworkError(self.name, 5, "Retries exhausted (rate limit or server error).")
 
     @staticmethod
-    def _notify_rate_limit(on_rate_limit: RLCallBack | None, wait: float) -> None:
-        """Tell the host (e.g. GUI progress) we're about to block on a rate limit.
-
-        on_rate_limit is ComicTagger's RLCallBack namedtuple: (callback, interval),
-        where callback(full_delay, delay) and delay is capped to interval.
-        """
-        if on_rate_limit is None:
-            return
-        try:
-            interval = getattr(on_rate_limit, "interval", 0) or 0
-            delay = min(wait, interval) if interval > 0 else wait
-            on_rate_limit.callback(float(wait), float(delay))
-        except Exception:  # never let a host callback break the request flow
-            logger.debug("on_rate_limit callback failed", exc_info=True)
+    def _wait_for_rate_limit(on_rate_limit: RLCallBack | None, wait: float) -> None:
+        remaining = float(wait)
+        while remaining > 0:
+            delay = remaining
+            if on_rate_limit is not None:
+                if on_rate_limit.interval > 0:
+                    delay = min(remaining, on_rate_limit.interval)
+                # the host cancels a run by raising from this callback, so let exceptions through
+                on_rate_limit.callback(remaining, delay)
+            time.sleep(delay)
+            remaining -= delay
 
     def _respect_interval(self) -> None:
         if self.min_request_interval <= 0:
