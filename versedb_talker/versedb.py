@@ -55,6 +55,8 @@ MAX_SEARCH_PAGES = 5
 SERIES_PAGE_LIMIT = 50
 ISSUE_PAGE_LIMIT = 100
 
+MAX_TRIES = 3
+
 
 class VerseDBTalker(ComicTalker):
     name: str = "VerseDB"
@@ -120,11 +122,11 @@ class VerseDBTalker(ComicTalker):
         return settings
 
     def check_status(self, settings: dict[str, Any]) -> tuple[str, bool]:
-        url = talker_utils.fix_url(settings[f"{self.id}_url"]) or self.default_api_url
-        key = settings[f"{self.id}_key"] or self.default_api_key
-        if not key:
-            return f"An API token is required. Create one at {self.token_url}.", False
         try:
+            url = talker_utils.fix_url(settings[f"{self.id}_url"]) or self.default_api_url
+            key = settings[f"{self.id}_key"] or self.default_api_key
+            if not key:
+                return f"An API token is required. Create one at {self.token_url}.", False
             resp = requests.get(
                 url.rstrip("/") + "/series",
                 headers={
@@ -174,7 +176,7 @@ class VerseDBTalker(ComicTalker):
         results: list[dict[str, Any]] = list(response.get("data") or [])
         meta = response.get("meta") or {}
         last_page = int(meta.get("last_page", 1) or 1)
-        total = int(meta.get("total", len(results)) or len(results))
+        total = min(int(meta.get("total", len(results)) or len(results)), MAX_SEARCH_PAGES * SERIES_PAGE_LIMIT)
 
         if callback is not None:
             callback(len(results), total)
@@ -197,10 +199,12 @@ class VerseDBTalker(ComicTalker):
             if callback is not None:
                 callback(len(results), total)
 
+        # a series can repeat across pages, and the search cache rejects duplicate ids
+        results = list({r["id"]: r for r in results if r.get("id")}.values())
         cvc.add_search_results(
             self.id,
             search_series_name,
-            [CCSeries(id=str(r["id"]), data=json.dumps(r).encode("utf-8")) for r in results if r.get("id")],
+            [CCSeries(id=str(r["id"]), data=json.dumps(r).encode("utf-8")) for r in results],
             False,
         )
         return [self._format_series(r) for r in results]
@@ -536,14 +540,16 @@ class VerseDBTalker(ComicTalker):
         self, url: str, params: dict[str, Any] | None = None, *, on_rate_limit: RLCallBack | None = None
     ) -> dict[str, Any]:
         response = self._get_url_content(url, params or {}, on_rate_limit=on_rate_limit)
-        if isinstance(response, dict) and response.get("message") and "data" not in response:
+        if not isinstance(response, dict):
+            raise TalkerDataError(self.name, 1, "VerseDB returned an unexpected response.")
+        if response.get("message") and "data" not in response:
             logger.debug("%s query failed: %s", self.name, response["message"])
             raise TalkerNetworkError(self.name, 0, str(response["message"]))
-        return cast("dict[str, Any]", response)
+        return response
 
     def _get_url_content(self, url: str, params: dict[str, Any], *, on_rate_limit: RLCallBack | None = None) -> Any:
         self._respect_interval()
-        for tries in range(3):
+        for tries in range(1, MAX_TRIES + 1):
             try:
                 resp = requests.get(
                     url,
@@ -565,13 +571,15 @@ class VerseDBTalker(ComicTalker):
                     )
                 if resp.status_code == 404:
                     raise TalkerNetworkError(self.name, 0, "VerseDB returned 404 (not found).")
+                if tries == MAX_TRIES and (resp.status_code == 429 or resp.status_code >= 500):
+                    break
                 if resp.status_code == 429:
-                    wait = min(int(resp.headers.get("Retry-After", 5) or 5), 60)
+                    wait = self._retry_after(resp.headers.get("Retry-After"))
                     logger.warning("%s rate limit hit, waiting %s seconds", self.name, wait)
                     self._wait_for_rate_limit(on_rate_limit, wait)
                     continue
                 if resp.status_code >= 500:
-                    logger.debug("Try #%d: HTTP %d", tries + 1, resp.status_code)
+                    logger.debug("Try #%d: HTTP %d", tries, resp.status_code)
                     time.sleep(1)
                     continue
                 # Unhandled status (e.g. 400/422): surface it instead of failing opaquely.
@@ -588,6 +596,13 @@ class VerseDBTalker(ComicTalker):
                 raise TalkerNetworkError(self.name, 0, str(e)) from e
 
         raise TalkerNetworkError(self.name, 5, "Retries exhausted (rate limit or server error).")
+
+    @staticmethod
+    def _retry_after(value: str | None) -> int:
+        try:
+            return min(int(value or 5), 60)
+        except ValueError:  # Retry-After may also be an HTTP date
+            return 5
 
     @staticmethod
     def _wait_for_rate_limit(on_rate_limit: RLCallBack | None, wait: float) -> None:
