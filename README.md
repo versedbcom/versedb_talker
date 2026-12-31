@@ -98,7 +98,7 @@ A single issue lookup returns almost everything ComicTagger keeps, so tagging an
 | page count / price | issue `page_count` and `price` |
 | gtin | first of `isbn`, `upc`, `ean` |
 | language / format | series language and format |
-| maturity rating | issue `content_rating_label` |
+| maturity rating | issue `min_age`, falling back to the series, as a ComicInfo age rating (18 becomes `R18+`). Left blank for ages 1 to 11, which have no matching rating |
 | critical rating | issue average rating |
 | manga flag | series medium (manga reads right-to-left; manhwa and manhua are flagged as manga) |
 | series group | the franchise the series belongs to, e.g. Batman |
@@ -110,7 +110,7 @@ When ComicTagger asks for a series rather than an issue, it gets the series name
 
 ## Rate limits and caching
 
-The API allows 300 requests an hour and 4,000 a day on the free tier, and 1,000 an hour and 20,000 a day on Pro, counted against your account. The talker leaves a short gap between requests and stores results in ComicTagger's cache, so repeat lookups don't go back to the server. If it does hit a 429 it waits out the `Retry-After` window and retries.
+The API allows 300 requests an hour and 4,000 a day on the free tier, and 1,000 an hour and 20,000 a day on Pro, counted against your account. The talker leaves a short gap between requests and stores results in ComicTagger's cache, so repeat lookups don't go back to the server. If it does hit a 429 it waits for the `Retry-After` time, up to 60 seconds, and gives up after three tries.
 
 A large tagging run can still use up the free-tier budget, so Pro is the better fit for bulk work. If a run starts failing with rate-limit errors and waiting a few minutes doesn't help, it's likely the daily cap rather than the hourly one, and the budget won't come back until the next day.
 

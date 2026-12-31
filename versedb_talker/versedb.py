@@ -50,6 +50,9 @@ RTL_MEDIUMS = {"manga"}
 # Media that are still manga-family (left-to-right)
 MANGA_FAMILY_MEDIUMS = {"manhwa", "manhua"}
 
+# ComicInfo AgeRating values by minimum age, highest first
+AGE_RATINGS = ((18, "R18+"), (17, "Mature 17+"), (15, "MA15+"), (12, "Teen"))
+
 # Search/issue list paging: stay well under the free hourly request cap
 MAX_SEARCH_PAGES = 5
 SERIES_PAGE_LIMIT = 50
@@ -207,6 +210,8 @@ class VerseDBTalker(ComicTalker):
             [CCSeries(id=str(r["id"]), data=json.dumps(r).encode("utf-8")) for r in results],
             False,
         )
+        for r in results:
+            self._refresh_issue_count(cvc, r)
         return [self._format_series(r) for r in results]
 
     def fetch_comic_data(
@@ -231,13 +236,19 @@ class VerseDBTalker(ComicTalker):
     ) -> list[GenericMetadata]:
         logger.debug("Fetching all issues in series: %s", series_id)
         cvc = ComicCacher(self.cache_folder, self.version)
-        cached_issues = cvc.get_series_issues_info(str(series_id), self.id)
+        cached_issues = [json.loads(x[0].data) for x in cvc.get_series_issues_info(str(series_id), self.id)]
         cached_series = cvc.get_series_info(str(series_id), self.id)
 
-        if cached_series is not None and cached_issues:
-            series_data = json.loads(cached_series[0].data)
-            if len(cached_issues) == series_data.get("cached_issues_count", -1):
-                return [self._map_issue_list(json.loads(x[0].data)) for x in cached_issues]
+        if cached_issues:
+            if cached_series is not None:
+                issue_count = json.loads(cached_series[0].data).get("cached_issues_count")
+            else:
+                # only a search or fetch_series caches the series; each issue carries the count too
+                issue_count = max(
+                    utils.xlate_int((r.get("series") or {}).get("cached_issues_count")) or 0 for r in cached_issues
+                )
+            if len(cached_issues) == issue_count:
+                return [self._map_issue_list(r) for r in cached_issues]
 
         # include=series is required: the issue list omits the nested series block
         # unless asked, leaving series name and volume empty.
@@ -280,12 +291,10 @@ class VerseDBTalker(ComicTalker):
         on_rate_limit: RLCallBack | None = None,
     ) -> list[GenericMetadata]:
         int_year = utils.xlate_int(year)
-        wanted = IssueString(issue_number).as_string().casefold()
         results: list[GenericMetadata] = []
         for series_id in series_id_list:
-            for md in self.fetch_issues_in_series(series_id, on_rate_limit=on_rate_limit):
-                if IssueString(md.issue).as_string().casefold() != wanted:
-                    continue
+            issues = self.fetch_issues_in_series(series_id, on_rate_limit=on_rate_limit)
+            for md in self._match_issue_number(issues, issue_number):
                 if int_year is not None and md.year is not None and md.year != int_year:
                     continue
                 results.append(md)
@@ -310,6 +319,21 @@ class VerseDBTalker(ComicTalker):
                 True,
             )
         return record
+
+    @staticmethod
+    def _refresh_issue_count(cvc: ComicCacher, record: dict[str, Any]) -> None:
+        # The cache won't replace a complete series with a search result, so without this its issue
+        # count never changes and fetch_issues_in_series keeps missing new issues.
+        count = record.get("cached_issues_count")
+        cached = cvc.get_series_info(str(record["id"]), VerseDBTalker.id)
+        if count is None or cached is None or not cached[1]:
+            return
+        series = json.loads(cached[0].data)
+        if series.get("cached_issues_count") != count:
+            series["cached_issues_count"] = count
+            cvc.add_series_info(
+                VerseDBTalker.id, CCSeries(id=str(record["id"]), data=json.dumps(series).encode("utf-8")), True
+            )
 
     def _format_series(self, record: dict[str, Any]) -> ComicSeries:
         series = ComicSeries(
@@ -382,9 +406,9 @@ class VerseDBTalker(ComicTalker):
     def _fetch_issue_by_series_and_number(
         self, series_id: str, issue_number: str, *, on_rate_limit: RLCallBack | None = None
     ) -> GenericMetadata:
-        wanted = IssueString(issue_number).as_string().casefold()
-        for md in self.fetch_issues_in_series(series_id, on_rate_limit=on_rate_limit):
-            if IssueString(md.issue).as_string().casefold() == wanted and md.issue_id is not None:
+        issues = self.fetch_issues_in_series(series_id, on_rate_limit=on_rate_limit)
+        for md in self._match_issue_number(issues, issue_number):
+            if md.issue_id is not None:
                 return self._fetch_issue_by_id(md.issue_id, on_rate_limit=on_rate_limit)
         return GenericMetadata()
 
@@ -395,7 +419,7 @@ class VerseDBTalker(ComicTalker):
             data_origin=MetadataOrigin(self.id, self.name),
             issue_id=utils.xlate(issue.get("id")),
             series_id=utils.xlate(issue.get("series_id")),
-            issue=utils.xlate(IssueString(str(issue.get("issue_number") or "")).as_string()),
+            issue=utils.xlate(self._issue_number(issue.get("issue_number"))),
             title=utils.xlate(issue.get("name")),
             series=utils.xlate(series.get("name")),
         )
@@ -420,13 +444,13 @@ class VerseDBTalker(ComicTalker):
             data_origin=MetadataOrigin(self.id, self.name),
             issue_id=utils.xlate(issue.get("id")),
             series_id=utils.xlate(issue.get("series_id")),
-            issue=utils.xlate(IssueString(str(issue.get("issue_number") or "")).as_string()),
+            issue=utils.xlate(self._issue_number(issue.get("issue_number"))),
             title=utils.xlate(issue.get("name")),
             series=utils.xlate(series.get("name")),
             series_aliases=set(series.get("aliases") or []),
             description=utils.xlate(issue.get("solicitation")),
             issue_count=utils.xlate_int(series.get("cached_issues_count")),
-            maturity_rating=utils.xlate(issue.get("content_rating_label")),
+            maturity_rating=self._age_rating(issue),
             page_count=utils.xlate_int(issue.get("page_count")),
             language=utils.xlate(series.get("language")),
             format=utils.xlate(series.get("format")),
@@ -484,6 +508,34 @@ class VerseDBTalker(ComicTalker):
     # ------------------------------------------------------------------ #
     # Shared mapping utilities
     # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _issue_number(raw: Any) -> str:
+        try:
+            return IssueString(None if raw is None else str(raw)).as_string()
+        except (IndexError, ValueError):  # IssueString can't parse "-" or a superscript digit
+            return ""
+
+    @classmethod
+    def _match_issue_number(cls, issues: list[GenericMetadata], issue_number: str) -> list[GenericMetadata]:
+        wanted = cls._issue_number(issue_number).casefold()
+        matches = [md for md in issues if cls._issue_number(md.issue).casefold() == wanted]
+        # a one-shot may have no number in VerseDB, while ComicTagger looks for #1
+        if not matches and wanted == "1" and len(issues) == 1 and not issues[0].issue:
+            return issues
+        return matches
+
+    @staticmethod
+    def _age_rating(issue: dict[str, Any]) -> str | None:
+        min_age = utils.xlate_int(issue.get("min_age"))
+        if min_age is None:
+            min_age = utils.xlate_int((issue.get("series") or {}).get("min_age"))
+        if min_age is None:
+            return None
+        if min_age == 0:
+            return "Everyone"
+        # ComicInfo has no rating that fits ages 1 to 11
+        return next((rating for age, rating in AGE_RATINGS if min_age >= age), None)
 
     @staticmethod
     def _apply_date(md: GenericMetadata, cover_date: str | None, release_date: str | None) -> None:
@@ -567,7 +619,7 @@ class VerseDBTalker(ComicTalker):
                     return resp.json()
                 if resp.status_code in (401, 403):
                     raise TalkerNetworkError(
-                        self.name, 1, "Access denied. Check your VerseDB API token and that it has the read:public scope."
+                        self.name, 2, "Access denied. Check your VerseDB API token and that it has the read:public scope."
                     )
                 if resp.status_code == 404:
                     raise TalkerNetworkError(self.name, 0, "VerseDB returned 404 (not found).")
